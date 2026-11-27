@@ -155,14 +155,31 @@ export class Getta {
     this._cache.set(cacheKey, data, cacheOptions);
   }
 
+  private async _readResponseBody(res: Response): Promise<unknown> {
+    // A browser can expose an empty stream for a status that forbids a body.
+    if (!res.body || bodylessResponseStatuses.has(res.status)) {
+      return undefined;
+    }
+
+    if (this._streamReader !== consts.JSON_FORMAT) {
+      return this._bodyParser(await res[this._streamReader]());
+    }
+
+    const bytes = await res.arrayBuffer();
+
+    if (bytes.byteLength === 0) {
+      return undefined;
+    }
+
+    const text = new TextDecoder().decode(bytes);
+    const parsed: unknown = JSON.parse(text);
+    return this._bodyParser(parsed);
+  }
+
   private async _createFetchResponse<T>(res: Response): Promise<FetchResponse<T>> {
     Object.defineProperty(res, 'data', {
       enumerable: true,
-      // A browser can expose an empty stream for a status that forbids a body.
-      value:
-        res.body && !bodylessResponseStatuses.has(res.status)
-          ? this._bodyParser(await res[this._streamReader]())
-          : undefined,
+      value: await this._readResponseBody(res),
       writable: true,
     });
 

@@ -31,6 +31,27 @@ describe('Response body handling', () => {
     },
   );
 
+  it.each([200, 400, 401, 403])(
+    'When status %i returns an empty JSON body stream, then the client preserves the status without data',
+    async status => {
+      // Arrange
+      const response = new Response('', { status });
+      const bodyParser = jest.fn((body: unknown) => body);
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(response);
+      const client = createRestClient({ basePath: 'https://example.invalid', bodyParser, performance });
+      expect(response.body).not.toBeNull();
+
+      // Act
+      const result = await client.get('/record');
+
+      // Assert
+      expect(result.status).toBe(status);
+      expect(result.ok).toBe(status === 200);
+      expect(result.data).toBeUndefined();
+      expect(bodyParser).not.toHaveBeenCalled();
+    },
+  );
+
   it('When a JSON response has content, then the client still parses its fields', async () => {
     // Arrange
     const body = { title: 'Record is in use.' };
@@ -45,14 +66,17 @@ describe('Response body handling', () => {
     expect(result.data).toEqual(body);
   });
 
-  it('When a JSON response has malformed content, then parsing still fails', async () => {
-    // Arrange
-    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('invalid JSON'));
-    const client = createRestClient({ basePath: 'https://example.invalid', performance });
+  it.each(['invalid JSON', ' ', '\u{FEFF}'])(
+    'When a JSON response has malformed content %j, then parsing still fails',
+    async body => {
+      // Arrange
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+      const client = createRestClient({ basePath: 'https://example.invalid', performance });
 
-    // Act / Assert
-    await expect(client.get('/record')).rejects.toMatchObject({ name: 'SyntaxError' });
-  });
+      // Act / Assert
+      await expect(client.get('/record')).rejects.toMatchObject({ name: 'SyntaxError' });
+    },
+  );
 
   it('When a text reader and custom parser are configured, then ordinary responses still use them', async () => {
     // Arrange

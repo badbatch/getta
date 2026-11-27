@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.39 (2026-11-27)
+
+### Bug Fixes
+
+* response parsing when no body (142d146a)
+
 ## 1.0.38 (2026-11-19)
 
 ### New Features

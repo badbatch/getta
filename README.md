@@ -176,6 +176,10 @@ Data to be injected into the path template.
 
 Any query params to attach to the request.
 
+**retry?: `boolean`**
+
+Defaults to `true`. Set `retry: false` to return the first HTTP 5xx response without retrying. This also works on generated OpenAPI client methods. For example, `await apiClient.drawCompetition(id, { retry: false })` submits the draw once and lets the caller decide how to handle a server error.
+
 ### Shortcuts
 
 It is possible to alias a request and bake things like the path template and request options into the alias, reducing the number of options that need to be passed into a request.

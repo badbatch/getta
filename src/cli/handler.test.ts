@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,6 +22,7 @@ describe('generate-client handler', () => {
 
   it('When called with an OpenAPI YAML spec and output path, then it writes a generated client module', async () => {
     // Arrange
+    const stdoutWrite = jest.spyOn(process.stdout, 'write').mockClear().mockReturnValue(true);
     directory = await mkdtemp(join(tmpdir(), 'getta-cli-'));
     originalWorkingDirectory = process.cwd();
     process.chdir(directory);
@@ -50,10 +51,12 @@ describe('generate-client handler', () => {
     // Assert
     expect(generated).toContain('export const createProductsApi');
     expect(generated).toContain('getProducts:');
+    expect(stdoutWrite).toHaveBeenCalledWith('Generated src/generatedApi\n');
   });
 
   it('When called again with an unchanged spec, then it preserves the generated content', async () => {
     // Arrange
+    const stdoutWrite = jest.spyOn(process.stdout, 'write').mockClear().mockReturnValue(true);
     directory = await mkdtemp(join(tmpdir(), 'getta-cli-'));
     originalWorkingDirectory = process.cwd();
     process.chdir(directory);
@@ -68,5 +71,6 @@ describe('generate-client handler', () => {
 
     // Assert
     expect(secondContents).toBe(firstContents);
+    expect(stdoutWrite).toHaveBeenCalledTimes(2);
   });
 });

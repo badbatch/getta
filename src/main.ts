@@ -1,5 +1,5 @@
 import { type Core, type GetOptions, type SetOptions } from '@cachemap/core';
-import { mergeDeep } from 'remeda';
+import { mergeDeep, omit } from 'remeda';
 import { type SetRequired } from 'type-fest';
 import { generateCacheKey } from '#helpers/generateCacheKey.ts';
 import { isFetchResponse } from '#helpers/isFetchResponse.ts';
@@ -234,7 +234,7 @@ export class Getta {
     context: Context = {},
     startTime = this._performance.now(),
   ): Promise<Response> {
-    const { redirects, retries, ...rest } = options;
+    const { redirects, retries, ...rest } = omit(options, ['retry']);
     const hasSignalOverride = rest.signal !== undefined;
     const timeoutSignal = hasSignalOverride ? undefined : AbortSignal.timeout(this._fetchTimeout);
     const signal = hasSignalOverride ? rest.signal : timeoutSignal;
@@ -293,7 +293,7 @@ export class Getta {
         );
       }
 
-      if (responseGroup === consts.SERVER_ERROR_RESPONSE) {
+      if (responseGroup === consts.SERVER_ERROR_RESPONSE && options.retry !== false) {
         return await this._fetchRetryHandler<T>(
           res,
           endpoint,
@@ -363,7 +363,7 @@ export class Getta {
 
   private async _get<T>(
     path: string,
-    { headers = {}, pathTemplateData, queryParams = {} }: Omit<RequestOptions, 'method'>,
+    { headers = {}, pathTemplateData, queryParams = {}, retry }: Omit<RequestOptions, 'method'>,
     context?: Context,
   ): Promise<FetchResponse<T>> {
     let endpoint = buildEndpoint(this._basePath, path, {
@@ -422,7 +422,9 @@ export class Getta {
       requestHeaders[consts.IF_NONE_MATCH_HEADER] = entry.extensions.etag;
     }
 
-    const pendingRequest = this._trackRequest<T>(cacheKey);
+    // GETs with different retry policies must not share an in-flight request.
+    const requestKey = retry === false ? `${cacheKey}:no-retry` : cacheKey;
+    const pendingRequest = this._trackRequest<T>(requestKey);
 
     if (pendingRequest) {
       return pendingRequest;
@@ -432,24 +434,25 @@ export class Getta {
       try {
         return this._getResolve<T>(
           cacheKey,
-          await this._fetch<T>(endpoint, { headers: requestHeaders, method: consts.GET_METHOD }, context),
+          requestKey,
+          await this._fetch<T>(endpoint, { headers: requestHeaders, method: consts.GET_METHOD, retry }, context),
         );
       } catch (error) {
         this._rejectPendingRequests(
-          cacheKey,
+          requestKey,
           error instanceof Error ? error : new Error('Oops, something went wrong!'),
         );
 
         throw error;
       } finally {
-        this._requestTracker.active.delete(cacheKey);
+        this._requestTracker.active.delete(requestKey);
       }
     };
 
     return this._schedule(getResolve);
   }
 
-  private _getResolve<T>(cacheKey: string, res: FetchResponse<T>): FetchResponse<T> {
+  private _getResolve<T>(cacheKey: string, requestKey: string, res: FetchResponse<T>): FetchResponse<T> {
     const { data, headers, status } = res;
 
     if (status === consts.NOT_FOUND_STATUS_CODE) {
@@ -476,7 +479,7 @@ export class Getta {
 
         res.data = cachedData;
       }
-    } else if (data !== undefined) {
+    } else if (data !== undefined && getResponseGroup(status) !== consts.SERVER_ERROR_RESPONSE) {
       this._cacheEntrySet(cacheKey, data, {
         cacheOptions: {
           headers,
@@ -490,7 +493,7 @@ export class Getta {
       });
     }
 
-    this._resolvePendingRequests(cacheKey, res);
+    this._resolvePendingRequests(requestKey, res);
     return res;
   }
 

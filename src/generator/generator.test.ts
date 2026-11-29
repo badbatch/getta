@@ -88,6 +88,7 @@ describe('generateOpenApiClient', () => {
        getProduct: (productId: NonNullable<__PathParameters<__Operation0>["productId"]>, options?: Omit<RequestInit, 'body' | 'headers'> & {
        query?: __QueryParameters<__Operation0>;
        headers?: ( [__HeaderParameters<__Operation0>] extends [never] ? {} : __HeaderParameters<__Operation0> ) & Record<string, string | number | boolean>;
+       retry?: boolean;
      }) => {
          const pathParameters = { ["productId"]: productId };
          const path = "/products/{productId}".replace(
@@ -196,10 +197,13 @@ describe('generateOpenApiClient', () => {
           "import { createApiClient } from './client';",
           "declare const client: import('getta').Getta;",
           'const getta = createApiClient(client);',
-          "void getta.getProduct('123', { headers: { 'x-extra': true } });",
+          "void getta.getProduct('123', { headers: { 'x-extra': true }, retry: false });",
           "void getta.createProduct({ body: { name: 'Product' }, headers: { 'x-attempt': 1, 'x-preview': true }, cache: 'no-store' });",
           "void getta.searchProducts({ body: { name: 'Product' } });",
           'void getta.searchProducts();',
+          'void getta.searchProducts({ retry: false });',
+          '// @ts-expect-error The retry option must be boolean.',
+          "void getta.searchProducts({ retry: 'no' });",
           '// @ts-expect-error Declared header types remain constrained by the schema.',
           "void getta.createProduct({ body: { name: 'Product' }, headers: { 'x-attempt': 'invalid' } });",
           '// @ts-expect-error A required JSON body cannot be omitted.',
@@ -317,6 +321,7 @@ describe('generateOpenApiClient', () => {
        createProduct: (options: Omit<RequestInit, 'body' | 'headers'> & {
        headers?: ( [__HeaderParameters<__Operation0>] extends [never] ? {} : __HeaderParameters<__Operation0> ) & Record<string, string | number | boolean>;
        body: __RequestBody<__Operation0>;
+       retry?: boolean;
      }) => {
          const path = "/products";
          return client.request(path, {

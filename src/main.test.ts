@@ -67,6 +67,48 @@ describe('Getta', () => {
     });
   });
 
+  describe('Given a request with retries disabled', () => {
+    it('When a POST receives a server error, then it returns the response after one attempt', async () => {
+      // Arrange
+      const path = '/draw';
+      const error = { title: 'Service unavailable' };
+      mockedFetch.mockPost(buildTestEndpoint(path), { body: error, status: 503 });
+      const restClient = createRestClient({ basePath, performance });
+
+      // Act
+      const response = await restClient.request(path, { method: 'post', retry: false });
+
+      // Assert
+      expect(response.status).toBe(503);
+      expect(response.data).toEqual(error);
+      expect(mockedFetch).toHaveBeenCalledTimes(1);
+      expect(mockedFetch.mock.calls[0]?.[1]).not.toHaveProperty('retry');
+    });
+
+    it('When concurrent GETs use different retry policies, then each follows its own policy', async () => {
+      // Arrange
+      const path = '/retry';
+      mockedFetch.mockGet(buildTestEndpoint(path), { body: { title: 'Service unavailable' }, status: 503 });
+      const restClient = createRestClient({ basePath, maxRetries: 2, performance, requestRetryWait: 0 });
+
+      // Act
+      const results = await Promise.allSettled([restClient.get(path), restClient.get(path, { retry: false })]);
+
+      // Assert
+      expect(results).toEqual([
+        {
+          reason: expect.objectContaining({
+            message: 'The request exceeded the maximum number of retries, which is 2.',
+          }),
+          status: 'rejected',
+        },
+        { status: 'fulfilled', value: expect.objectContaining({ status: 503 }) },
+      ]);
+
+      expect(mockedFetch).toHaveBeenCalledTimes(3);
+    });
+  });
+
   describe('Given a client configured with a GET shortcut', () => {
     let restClient: Getta & ShortcutProperties<'getProduct'>;
 

@@ -114,6 +114,7 @@ export interface FetchOptions {
   method: HttpMethod;
   redirects?: number;
   retries?: number;
+  retry?: boolean;
   signal?: AbortSignal | null;
 }
 
@@ -197,6 +198,11 @@ export interface RequestOptions extends RequestInit {
    * Any query params to attach to the request.
    */
   queryParams?: Record<string, string | string[]>;
+  /**
+   * Set to false to return the first server error response without retrying.
+   * Defaults to true.
+   */
+  retry?: boolean;
 }
 
 export type RequestQueue<T> = QueuedRequest<T>[];

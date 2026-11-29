@@ -16,6 +16,7 @@ export const renderOperationOptions = (
     requestBodyContentType
       ? `  body${requestBodyContentType.required ? '' : '?'}: __RequestBody<${operationType}>;`
       : '',
+    '  retry?: boolean;',
   ].filter(Boolean);
 
   const isRequired = requestBodyContentType?.required === true;

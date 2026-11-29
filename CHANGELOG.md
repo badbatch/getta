@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.40 (2026-11-29)
+
+### New Features
+
+* make retry configurable per request (316fc24c)
+
 ## 1.0.39 (2026-11-27)
 
 ### Bug Fixes

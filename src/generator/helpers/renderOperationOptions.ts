@@ -16,6 +16,7 @@ export const renderOperationOptions = (
     requestBodyContentType
       ? `  body${requestBodyContentType.required ? '' : '?'}: __RequestBody<${operationType}>;`
       : '',
+    '  responseMode?: TMode;',
     '  retry?: boolean;',
   ].filter(Boolean);
 

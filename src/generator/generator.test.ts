@@ -85,9 +85,10 @@ describe('generateOpenApiClient', () => {
      type __Operation0 = NonNullable<paths["/products/{productId}"]["get"]>;
 
      export const createApiClient = (client: Getta) => ({
-       getProduct: (productId: NonNullable<__PathParameters<__Operation0>["productId"]>, options?: Omit<RequestInit, 'body' | 'headers'> & {
+       getProduct: <TMode extends 'parsed' | 'raw' = 'parsed'>(productId: NonNullable<__PathParameters<__Operation0>["productId"]>, options?: Omit<RequestInit, 'body' | 'headers'> & {
        query?: __QueryParameters<__Operation0>;
        headers?: ( [__HeaderParameters<__Operation0>] extends [never] ? {} : __HeaderParameters<__Operation0> ) & Record<string, string | number | boolean>;
+       responseMode?: TMode;
        retry?: boolean;
      }) => {
          const pathParameters = { ["productId"]: productId };
@@ -119,7 +120,7 @@ describe('generateOpenApiClient', () => {
                .map(([key, value]) => [key, String(value)]),
            ),
            
-         }) as Promise<FetchResponse<__Response<__Operation0>>>;
+         }) as Promise<TMode extends 'raw' ? Response : FetchResponse<__Response<__Operation0>>>;
        },
      });
      "
@@ -127,7 +128,7 @@ describe('generateOpenApiClient', () => {
     /* eslint-enable unicorn/no-incorrect-template-string-interpolation */
   });
 
-  it('When generated methods receive parameters and JSON bodies, then their options type-check without Fetch type conflicts', async () => {
+  it('When generated methods receive request options, then bodies and response modes use their declared types', async () => {
     // Arrange
     const directory = await mkdtemp(join(tmpdir(), 'getta-generator-'));
 
@@ -159,6 +160,9 @@ describe('generateOpenApiClient', () => {
 
     const documentWithBodies = {
       ...document,
+      components: {
+        schemas: { BinaryFile: { format: 'binary', type: 'string' } },
+      },
       paths: {
         ...document.paths,
         '/products': {
@@ -177,6 +181,28 @@ describe('generateOpenApiClient', () => {
             operationId: 'searchProducts',
             requestBody: { content: { 'application/json': { schema: bodySchema } } },
             responses: { '200': { description: 'OK' } },
+          },
+        },
+        '/uploads': {
+          post: {
+            operationId: 'uploadFiles',
+            requestBody: {
+              content: {
+                'multipart/form-data': {
+                  schema: {
+                    properties: {
+                      file: { $ref: '#/components/schemas/BinaryFile' },
+                      files: { items: { format: 'binary', type: 'string' }, type: 'array' },
+                      title: { type: 'string' },
+                    },
+                    required: ['file', 'files', 'title'],
+                    type: 'object',
+                  },
+                },
+              },
+              required: true,
+            },
+            responses: { '201': { description: 'Created' } },
           },
         },
       },
@@ -200,6 +226,17 @@ describe('generateOpenApiClient', () => {
           "void getta.getProduct('123', { headers: { 'x-extra': true }, retry: false });",
           "void getta.createProduct({ body: { name: 'Product' }, headers: { 'x-attempt': 1, 'x-preview': true }, cache: 'no-store' });",
           "void getta.searchProducts({ body: { name: 'Product' } });",
+          "void getta.uploadFiles({ body: { file: new File([], 'file.png'), files: [new Blob()], title: 'A title' } });",
+          '// @ts-expect-error Binary parts require a File or Blob.',
+          "void getta.uploadFiles({ body: { file: 'file.png', files: [], title: 'A title' } });",
+          '// @ts-expect-error Binary array items require a File or Blob.',
+          "void getta.uploadFiles({ body: { file: new Blob(), files: ['file.png'], title: 'A title' } });",
+          '// @ts-expect-error Plain text parts remain strings.',
+          'void getta.uploadFiles({ body: { file: new Blob(), files: [], title: new Blob() } });',
+          "const raw: Promise<Response> = getta.getProduct('123', { responseMode: 'raw' });",
+          "const parsed: Promise<import('getta').FetchResponse> = getta.getProduct('123');",
+          'void raw;',
+          'void parsed;',
           'void getta.searchProducts();',
           'void getta.searchProducts({ retry: false });',
           '// @ts-expect-error The retry option must be boolean.',
@@ -296,9 +333,13 @@ describe('generateOpenApiClient', () => {
        ? P extends { header?: infer V } ? NonNullable<V> : {}
        : {};
 
+     type __MultipartBody<T> = T extends string
+       ? '__gettaBinary' extends keyof T ? Blob : T
+       : T extends object ? { [K in keyof T]: __MultipartBody<T[K]> } : T;
+
      type __RequestBody<T> = T extends { requestBody?: { content: infer C } }
        ? C extends { 'application/json': infer J } ? J
-         : C extends { 'multipart/form-data': infer M } ? M
+         : C extends { 'multipart/form-data': infer M } ? __MultipartBody<M>
          : C extends Record<string, infer V> ? V
          : never
        : never;
@@ -318,9 +359,10 @@ describe('generateOpenApiClient', () => {
      type __Operation0 = NonNullable<paths["/products"]["post"]>;
 
      export const createApiClient = (client: Getta) => ({
-       createProduct: (options: Omit<RequestInit, 'body' | 'headers'> & {
+       createProduct: <TMode extends 'parsed' | 'raw' = 'parsed'>(options: Omit<RequestInit, 'body' | 'headers'> & {
        headers?: ( [__HeaderParameters<__Operation0>] extends [never] ? {} : __HeaderParameters<__Operation0> ) & Record<string, string | number | boolean>;
        body: __RequestBody<__Operation0>;
+       responseMode?: TMode;
        retry?: boolean;
      }) => {
          const path = "/products";
@@ -334,7 +376,7 @@ describe('generateOpenApiClient', () => {
                .map(([key, value]) => [key, String(value)]),
            ),
            body: options?.body === undefined ? undefined : JSON.stringify(options.body),
-         }) as Promise<FetchResponse<__Response<__Operation0>>>;
+         }) as Promise<TMode extends 'raw' ? Response : FetchResponse<__Response<__Operation0>>>;
        },
      });
      "
@@ -370,7 +412,14 @@ describe('generateOpenApiClient', () => {
       },
     },
     {
-      expectedHelpers: ['__HeaderParameters', '__RequestBody', '__IsSuccess', '__ResponseContent', '__Response'],
+      expectedHelpers: [
+        '__HeaderParameters',
+        '__MultipartBody',
+        '__RequestBody',
+        '__IsSuccess',
+        '__ResponseContent',
+        '__Response',
+      ],
       name: 'an optional JSON body',
       paths: {
         '/items': {
@@ -382,7 +431,14 @@ describe('generateOpenApiClient', () => {
       },
     },
     {
-      expectedHelpers: ['__HeaderParameters', '__RequestBody', '__IsSuccess', '__ResponseContent', '__Response'],
+      expectedHelpers: [
+        '__HeaderParameters',
+        '__MultipartBody',
+        '__RequestBody',
+        '__IsSuccess',
+        '__ResponseContent',
+        '__Response',
+      ],
       name: 'a multipart body',
       paths: {
         '/items': {

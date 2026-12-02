@@ -23,7 +23,6 @@ import {
   type Performance,
   type PlainObject,
   type RequestOptions,
-  type RequestQueue,
   type RequestTracker,
   type SearchParams,
   type ShortcutProperties,
@@ -31,7 +30,11 @@ import {
   type StreamReader,
 } from './types.ts';
 
+type ScheduledRequest<T> = [(response: T) => void, (error: unknown) => void, () => Promise<T>];
+
 const bodylessResponseStatuses = new Set([204, 205, 304]);
+
+const keepResponse = (response: Response): Response => response;
 
 const headersToRecord = (headers: Headers): Record<string, string> => {
   const result: Record<string, string> = {};
@@ -61,12 +64,24 @@ export class Getta {
   private readonly _queryParams: SearchParams;
   private readonly _rateLimit: boolean;
   private _rateLimitCount = 0;
-  private _rateLimitedRequestQueue: RequestQueue<unknown> = [];
+  private _rateLimitedRequestQueue: ScheduledRequest<unknown>[] = [];
   private readonly _rateLimitPerSecond: number;
   private _rateLimitTimer?: ReturnType<typeof setTimeout>;
   private readonly _requestRetryWait: number;
   private readonly _requestTracker: RequestTracker = { active: new Set(), pending: new Map() };
   private readonly _streamReader: StreamReader;
+
+  private readonly _createFetchResponse = async <T>(res: Response): Promise<FetchResponse<T>> => {
+    Object.defineProperty(res, 'data', {
+      enumerable: true,
+      value: await this._readResponseBody(res),
+      writable: true,
+    });
+
+    // FetchResponse adds the data property above
+    // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
+    return res as FetchResponse<T>;
+  };
 
   constructor(options: ConstructorOptions) {
     const {
@@ -116,8 +131,8 @@ export class Getta {
     this._streamReader = streamReader;
   }
 
-  private _addRequestToRateLimitedQueue<T>(callback: () => Promise<FetchResponse<T>>): Promise<FetchResponse<T>> {
-    return new Promise((resolve: (value: FetchResponse<T>) => void, reject: (error: unknown) => void) => {
+  private _addRequestToRateLimitedQueue<T>(callback: () => Promise<T>): Promise<T> {
+    return new Promise((resolve: (value: T) => void, reject: (error: unknown) => void) => {
       // @ts-expect-error Struggle to line up types in this situation
       this._rateLimitedRequestQueue.push([resolve, reject, callback]);
     });
@@ -176,23 +191,12 @@ export class Getta {
     return this._bodyParser(parsed);
   }
 
-  private async _createFetchResponse<T>(res: Response): Promise<FetchResponse<T>> {
-    Object.defineProperty(res, 'data', {
-      enumerable: true,
-      value: await this._readResponseBody(res),
-      writable: true,
-    });
-
-    // FetchResponse adds the data property above
-    // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
-    return res as FetchResponse<T>;
-  }
-
-  private async _delete(
+  private async _delete<T extends Response>(
     path: string,
     { headers = {}, pathTemplateData, queryParams = {}, ...rest }: Omit<RequestOptions, 'method'>,
-    context?: Context,
-  ): Promise<FetchResponse> {
+    context: Context | undefined,
+    readResponse: (response: Response) => T | Promise<T>,
+  ): Promise<T> {
     let endpoint = buildEndpoint(this._basePath, path, {
       optionalPathTemplateRegExp: this._optionalPathTemplateRegExp,
       pathTemplateCallback: this._pathTemplateCallback,
@@ -216,7 +220,8 @@ export class Getta {
     }
 
     return this._schedule(() =>
-      this._fetch(
+      this._fetchWithResponse(
+        readResponse,
         endpoint,
         {
           headers: requestHeaders,
@@ -234,18 +239,24 @@ export class Getta {
     context: Context = {},
     startTime = this._performance.now(),
   ): Promise<Response> {
-    const { redirects, retries, ...rest } = omit(options, ['retry']);
+    const { redirectCount, retryCount, ...rest } = omit(options, ['retry']);
+
+    const headers =
+      typeof FormData !== 'undefined' && rest.body instanceof FormData
+        ? Object.fromEntries(Object.entries(rest.headers).filter(([name]) => name.toLowerCase() !== 'content-type'))
+        : rest.headers;
+
     const hasSignalOverride = rest.signal !== undefined;
     const timeoutSignal = hasSignalOverride ? undefined : AbortSignal.timeout(this._fetchTimeout);
     const signal = hasSignalOverride ? rest.signal : timeoutSignal;
 
-    if (!redirects && !retries) {
+    if (!redirectCount && !retryCount) {
       this._log?.(consts.FETCH_REQUEST_SENT, {
         context: {
           fetchMethod: rest.method,
-          fetchRedirects: redirects,
-          fetchRequestHeaders: rest.headers,
-          fetchRetries: retries,
+          fetchRedirects: redirectCount,
+          fetchRequestHeaders: headers,
+          fetchRetries: retryCount,
           fetchUrl: endpoint,
           logEntryName: consts.FETCH_REQUEST_SENT,
           ...context,
@@ -255,7 +266,7 @@ export class Getta {
     }
 
     try {
-      return await fetch(endpoint, { ...rest, cache: rest.cache ?? this._fetchCache, signal });
+      return await fetch(endpoint, { ...rest, cache: rest.cache ?? this._fetchCache, headers, signal });
     } catch (error) {
       if (!hasSignalOverride && error instanceof Error && timeoutSignal?.aborted) {
         throw new Error(`${consts.FETCH_TIMEOUT_ERROR} ${String(this._fetchTimeout)}ms.`, { cause: error });
@@ -265,26 +276,32 @@ export class Getta {
     }
   }
 
-  private async _fetch<T>(
+  private async _fetchWithResponse<T extends Response>(
+    readResponse: (response: Response) => T | Promise<T>,
     endpoint: string,
     options: FetchOptions,
     context: Context = {},
     startTime = this._performance.now(),
-  ): Promise<FetchResponse<T>> {
+  ): Promise<T> {
     try {
-      const { redirects, retries, ...rest } = options;
+      const { redirectCount, retryCount, ...rest } = options;
       const res = await this._executeFetch(endpoint, options, context, startTime);
       const { headers, status } = res;
       const responseGroup = getResponseGroup(status);
 
-      if (responseGroup === consts.REDIRECTION_RESPONSE && headers.has(consts.LOCATION_HEADER)) {
-        return await this._fetchRedirectHandler<T>(
+      if (
+        responseGroup === consts.REDIRECTION_RESPONSE &&
+        options.redirect === undefined &&
+        headers.has(consts.LOCATION_HEADER)
+      ) {
+        return await this._fetchRedirectHandler(
+          readResponse,
           res,
           // Has check above means this cannot be undefined.
           // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
           headers.get(consts.LOCATION_HEADER)!,
           {
-            redirects,
+            redirectCount,
             status,
             ...rest,
           },
@@ -294,11 +311,12 @@ export class Getta {
       }
 
       if (responseGroup === consts.SERVER_ERROR_RESPONSE && options.retry !== false) {
-        return await this._fetchRetryHandler<T>(
+        return await this._fetchRetryHandler(
+          readResponse,
           res,
           endpoint,
           {
-            retries,
+            retryCount,
             ...rest,
           },
           context,
@@ -306,7 +324,7 @@ export class Getta {
         );
       }
 
-      const fetchResponse = await this._createFetchResponse<T>(res);
+      const fetchResponse = await readResponse(res);
       this._logResponse(fetchResponse, endpoint, options, context, startTime);
       return fetchResponse;
     } catch (error) {
@@ -322,16 +340,17 @@ export class Getta {
     }
   }
 
-  private async _fetchRedirectHandler<T>(
+  private async _fetchRedirectHandler<T extends Response>(
+    readResponse: (response: Response) => T | Promise<T>,
     res: Response,
     endpoint: string,
     options: FetchRedirectHandlerOptions,
     context: Context,
     startTime: number,
-  ): Promise<FetchResponse<T>> {
-    const { method, redirects = 1, status, ...rest } = options;
+  ): Promise<T> {
+    const { method, redirectCount = 1, status, ...rest } = options;
 
-    if (redirects === this._maxRedirects) {
+    if (redirectCount === this._maxRedirects) {
       this._logResponse(res, endpoint, options, context, startTime);
       throw new Error(`${consts.MAX_REDIRECTS_EXCEEDED_ERROR} ${String(this._maxRedirects)}.`);
     }
@@ -339,32 +358,43 @@ export class Getta {
     const redirectMethod = status === 303 ? consts.GET_METHOD : method;
 
     return this._schedule(() =>
-      this._fetch<T>(endpoint, { method: redirectMethod, redirects: redirects + 1, ...rest }, context, startTime),
+      this._fetchWithResponse(
+        readResponse,
+        endpoint,
+        { method: redirectMethod, redirectCount: redirectCount + 1, ...rest },
+        context,
+        startTime,
+      ),
     );
   }
 
-  private async _fetchRetryHandler<T>(
+  private async _fetchRetryHandler<T extends Response>(
+    readResponse: (response: Response) => T | Promise<T>,
     res: Response,
     endpoint: string,
     options: FetchOptions,
     context: Context,
     startTime: number,
-  ): Promise<FetchResponse<T>> {
-    const { retries = 1, ...rest } = options;
+  ): Promise<T> {
+    const { retryCount = 1, ...rest } = options;
 
-    if (retries === this._maxRetries) {
+    if (retryCount === this._maxRetries) {
       this._logResponse(res, endpoint, options, context, startTime);
       throw new Error(`${consts.MAX_RETRIES_EXCEEDED_ERROR} ${String(this._maxRetries)}.`);
     }
 
     await delay(this._requestRetryWait);
-    return this._schedule(() => this._fetch<T>(endpoint, { retries: retries + 1, ...rest }, context, startTime));
+
+    return this._schedule(() =>
+      this._fetchWithResponse(readResponse, endpoint, { retryCount: retryCount + 1, ...rest }, context, startTime),
+    );
   }
 
   private async _get<T>(
     path: string,
     { headers = {}, pathTemplateData, queryParams = {}, retry }: Omit<RequestOptions, 'method'>,
-    context?: Context,
+    context: Context | undefined,
+    readResponse: (response: Response) => Promise<FetchResponse<T>>,
   ): Promise<FetchResponse<T>> {
     let endpoint = buildEndpoint(this._basePath, path, {
       optionalPathTemplateRegExp: this._optionalPathTemplateRegExp,
@@ -374,7 +404,6 @@ export class Getta {
     });
 
     endpoint = appendSearchParams(endpoint, this._queryParams, queryParams);
-
     const requestHeaders = this._resolveHeaders(headers);
 
     const cacheHeaders = Object.fromEntries(
@@ -435,7 +464,12 @@ export class Getta {
         return this._getResolve<T>(
           cacheKey,
           requestKey,
-          await this._fetch<T>(endpoint, { headers: requestHeaders, method: consts.GET_METHOD, retry }, context),
+          await this._fetchWithResponse(
+            readResponse,
+            endpoint,
+            { headers: requestHeaders, method: consts.GET_METHOD, retry },
+            context,
+          ),
         );
       } catch (error) {
         this._rejectPendingRequests(
@@ -505,17 +539,17 @@ export class Getta {
     startTime: number,
   ): void {
     const { headers, status } = res;
-    const { method, redirects, retries } = options;
+    const { method, redirectCount, retryCount } = options;
     const endTime = this._performance.now();
     const duration = endTime - startTime;
 
     this._log?.(consts.FETCH_RESPONSE_RECEIVED, {
       context: {
         fetchMethod: method,
-        fetchRedirects: redirects,
+        fetchRedirects: redirectCount,
         fetchResponseHeaders: headersToRecord(headers),
         fetchResponseStatus: status,
-        fetchRetries: retries,
+        fetchRetries: retryCount,
         fetchUrl: endpoint,
         logEntryName: consts.FETCH_RESPONSE_RECEIVED,
         ...context,
@@ -576,11 +610,12 @@ export class Getta {
     }
   }
 
-  private async _request(
+  private async _request<T extends Response>(
     path: string,
     { body, headers, method, pathTemplateData, queryParams, ...rest }: SetRequired<RequestOptions, 'method'>,
-    context?: Context,
-  ): Promise<FetchResponse> {
+    context: Context | undefined,
+    readResponse: (response: Response) => T | Promise<T>,
+  ): Promise<T> {
     let endpoint = buildEndpoint(this._basePath, path, {
       optionalPathTemplateRegExp: this._optionalPathTemplateRegExp,
       pathTemplateCallback: this._pathTemplateCallback,
@@ -593,7 +628,8 @@ export class Getta {
     const requestHeaders = this._resolveHeaders(headers);
 
     return this._schedule(() =>
-      this._fetch(
+      this._fetchWithResponse(
+        readResponse,
         endpoint,
         {
           body,
@@ -634,7 +670,7 @@ export class Getta {
     this._requestTracker.pending.delete(cacheKey);
   }
 
-  private async _schedule<T>(callback: () => Promise<FetchResponse<T>>): Promise<FetchResponse<T>> {
+  private async _schedule<T>(callback: () => Promise<T>): Promise<T> {
     if (this._rateLimit && this._rateLimitCount >= this._rateLimitPerSecond) {
       return this._addRequestToRateLimitedQueue(callback);
     }
@@ -685,7 +721,7 @@ export class Getta {
   public createShortcut(
     name: string,
     path: string,
-    { method, ...otherOptions }: SetRequired<RequestOptions, 'method'>,
+    { method, ...otherOptions }: SetRequired<RequestOptions, 'method'> & { responseMode?: 'parsed' },
   ): void {
     if (Reflect.has(this, name)) {
       throw new Error(`Shortcut "${name}" already exists`);
@@ -697,15 +733,15 @@ export class Getta {
 
     // Struggle to type this well
     // eslint-disable-next-line @typescript-eslint/consistent-type-assertions
-    (this as unknown as PlainObject)[name] = async <Resource extends PlainObject>(
+    (this as unknown as PlainObject)[name] = async (
       { method: requestMethod, ...otherOptionOverrides }: RequestOptions = {},
       context?: Context,
-    ): Promise<FetchResponse<Resource> | FetchResponse> => {
+    ): Promise<Response> => {
       const options = mergeDeep(otherOptions, otherOptionOverrides);
       const resolvedMethod = requestMethod ?? method;
 
       if (resolvedMethod === consts.GET_METHOD) {
-        return this.get<Resource>(path, options, context);
+        return this.get(path, options, context);
       }
 
       if (resolvedMethod === consts.DELETE_METHOD) {
@@ -716,48 +752,100 @@ export class Getta {
     };
   }
 
+  public delete(
+    path: string,
+    options?: Omit<RequestOptions, 'method'> & { responseMode?: 'parsed' },
+    context?: Context,
+  ): Promise<FetchResponse>;
+  public delete(path: string, options: Omit<RequestOptions, 'method'>, context?: Context): Promise<Response>;
   public async delete(
     path: string,
-    options: Omit<RequestOptions, 'method'> = {},
+    { responseMode, ...options }: Omit<RequestOptions, 'method'> = {},
     context?: Context,
-  ): Promise<FetchResponse> {
-    return this._delete(path, options, context);
+  ): Promise<Response> {
+    return this._delete(path, options, context, responseMode === 'raw' ? keepResponse : this._createFetchResponse);
   }
 
+  public get<T>(
+    path: string,
+    options?: Omit<RequestOptions, 'method'> & { responseMode?: 'parsed' },
+    context?: Context,
+  ): Promise<FetchResponse<T>>;
+  public get(path: string, options: Omit<RequestOptions, 'method'>, context?: Context): Promise<Response>;
   public async get<T>(
     path: string,
-    options: Omit<RequestOptions, 'method'> = {},
+    { responseMode, ...options }: Omit<RequestOptions, 'method'> = {},
     context?: Context,
-  ): Promise<FetchResponse<T>> {
-    return this._get<T>(path, options, context);
+  ): Promise<Response> {
+    if (responseMode === 'raw') {
+      return this._request(path, { ...options, method: consts.GET_METHOD }, context, keepResponse);
+    }
+
+    return this._get(path, options, context, this._createFetchResponse<T>);
   }
 
+  public post(
+    path: string,
+    options: Omit<SetRequired<RequestOptions, 'body'>, 'method'> & { responseMode?: 'parsed' },
+    context?: Context,
+  ): Promise<FetchResponse>;
+  public post(
+    path: string,
+    options: Omit<SetRequired<RequestOptions, 'body'>, 'method'>,
+    context?: Context,
+  ): Promise<Response>;
   public async post(
     path: string,
-    options: Omit<SetRequired<RequestOptions, 'body'>, 'method'>,
+    { responseMode, ...options }: Omit<SetRequired<RequestOptions, 'body'>, 'method'>,
     context?: Context,
-  ): Promise<FetchResponse> {
-    return this._request(path, { ...options, method: consts.POST_METHOD }, context);
+  ): Promise<Response> {
+    return this._request(
+      path,
+      { ...options, method: consts.POST_METHOD },
+      context,
+      responseMode === 'raw' ? keepResponse : this._createFetchResponse,
+    );
   }
 
+  public put(
+    path: string,
+    options: Omit<SetRequired<RequestOptions, 'body'>, 'method'> & { responseMode?: 'parsed' },
+    context?: Context,
+  ): Promise<FetchResponse>;
+  public put(
+    path: string,
+    options: Omit<SetRequired<RequestOptions, 'body'>, 'method'>,
+    context?: Context,
+  ): Promise<Response>;
   public async put(
     path: string,
-    options: Omit<SetRequired<RequestOptions, 'body'>, 'method'>,
+    { responseMode, ...options }: Omit<SetRequired<RequestOptions, 'body'>, 'method'>,
     context?: Context,
-  ): Promise<FetchResponse> {
-    return this._request(path, { ...options, method: consts.PUT_METHOD }, context);
+  ): Promise<Response> {
+    return this._request(
+      path,
+      { ...options, method: consts.PUT_METHOD },
+      context,
+      responseMode === 'raw' ? keepResponse : this._createFetchResponse,
+    );
   }
 
+  public request(
+    path: string,
+    options: SetRequired<RequestOptions, 'method'> & { responseMode?: 'parsed' },
+    context?: Context,
+  ): Promise<FetchResponse>;
+  public request(path: string, options: SetRequired<RequestOptions, 'method'>, context?: Context): Promise<Response>;
   public async request(
     path: string,
-    options: SetRequired<RequestOptions, 'method'>,
+    { responseMode, ...options }: SetRequired<RequestOptions, 'method'>,
     context?: Context,
-  ): Promise<FetchResponse> {
+  ): Promise<Response> {
     if (!consts.HTTP_METHODS.includes(options.method)) {
       throw new Error(`${consts.INVALID_FETCH_METHOD_ERROR} ${options.method}`);
     }
 
-    return this._request(path, options, context);
+    return this._request(path, options, context, responseMode === 'raw' ? keepResponse : this._createFetchResponse);
   }
 }
 

@@ -112,9 +112,10 @@ export interface FetchOptions {
   cache?: RequestCache;
   headers: Record<string, string>;
   method: HttpMethod;
-  redirects?: number;
-  retries?: number;
+  redirect?: RequestRedirect;
+  redirectCount?: number;
   retry?: boolean;
+  retryCount?: number;
   signal?: AbortSignal | null;
 }
 
@@ -199,6 +200,10 @@ export interface RequestOptions extends RequestInit {
    */
   queryParams?: Record<string, string | string[]>;
   /**
+   * Return the native response without reading or sharing its body.
+   */
+  responseMode?: 'parsed' | 'raw';
+  /**
    * Set to false to return the first server error response without retrying.
    * Defaults to true.
    */
@@ -222,11 +227,15 @@ export type SearchParams =
 
 export type ShortcutProperties<T extends string | number> = Record<
   T,
-  // Want to keep this as generic as possible.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  <Resource = PlainObject>(...args: any[]) => Promise<FetchResponse<Resource>>
+  {
+    <Resource = PlainObject>(
+      options?: RequestOptions & { responseMode?: 'parsed' },
+      context?: Context,
+    ): Promise<FetchResponse<Resource>>;
+    (options: RequestOptions, context?: Context): Promise<Response>;
+  }
 >;
 
-export type Shortcuts = Record<string, [string, SetRequired<RequestOptions, 'method'>]>;
+export type Shortcuts = Record<string, [string, SetRequired<RequestOptions, 'method'> & { responseMode?: 'parsed' }]>;
 
 export type StreamReader = 'arrayBuffer' | 'blob' | 'formData' | 'json' | 'text';

@@ -180,6 +180,28 @@ Any query params to attach to the request.
 
 Defaults to `true`. Set `retry: false` to return the first HTTP 5xx response without retrying. This also works on generated OpenAPI client methods. For example, `await apiClient.drawCompetition(id, { retry: false })` submits the draw once and lets the caller decide how to handle a server error.
 
+**responseMode?: `'parsed' | 'raw'`**
+
+Defaults to `'parsed'`. Use `responseMode: 'raw'` to receive the native `Response` with its body still readable. Raw requests bypass Getta’s response cache and in-flight request deduplication, so each caller owns its response stream. This option also works on generated methods.
+
+```typescript
+const response = await apiClient.getImage('123', {
+  cache: 'no-store',
+  redirect: 'error',
+  responseMode: 'raw',
+  retry: false,
+});
+
+console.log(response.status, response.headers.get('content-type'));
+const image = await response.blob();
+```
+
+For a generated multipart request, pass a `File` or `Blob` for a binary field. Getta lets Fetch set the multipart boundary.
+
+```typescript
+await apiClient.uploadImage({ body: { file }, retry: false });
+```
+
 ### Shortcuts
 
 It is possible to alias a request and bake things like the path template and request options into the alias, reducing the number of options that need to be passed into a request.

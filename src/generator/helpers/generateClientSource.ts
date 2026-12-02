@@ -45,9 +45,13 @@ export const generateClientSource = (
       : []),
     ...(requiredHelpers.has('requestBody')
       ? [
+          'type __MultipartBody<T> = T extends string',
+          "  ? '__gettaBinary' extends keyof T ? Blob : T",
+          '  : T extends object ? { [K in keyof T]: __MultipartBody<T[K]> } : T;',
+          '',
           'type __RequestBody<T> = T extends { requestBody?: { content: infer C } }',
           "  ? C extends { 'application/json': infer J } ? J",
-          "    : C extends { 'multipart/form-data': infer M } ? M",
+          "    : C extends { 'multipart/form-data': infer M } ? __MultipartBody<M>",
           '    : C extends Record<string, infer V> ? V',
           '    : never',
           '  : never;',

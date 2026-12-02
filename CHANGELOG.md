@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.41 (2026-12-02)
+
+### New Features
+
+* support form data in generated client (05e8b248)
+
 ## 1.0.40 (2026-11-29)
 
 ### New Features

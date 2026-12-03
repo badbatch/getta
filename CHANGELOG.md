@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.42 (2026-12-03)
+
+### Bug Fixes
+
+* unit test (fa9fb75c)
+
 ## 1.0.41 (2026-12-02)
 
 ### New Features

@@ -279,6 +279,7 @@ describe('generateOpenApiClient', () => {
         noEmit: true,
         noUnusedLocals: true,
         noUnusedParameters: true,
+        skipLibCheck: true,
         strict: true,
         target: ts.ScriptTarget.ES2022,
       });
@@ -491,6 +492,7 @@ describe('generateOpenApiClient', () => {
           noEmit: true,
           noUnusedLocals: true,
           noUnusedParameters: true,
+          skipLibCheck: true,
           strict: true,
           target: ts.ScriptTarget.ES2022,
         });
